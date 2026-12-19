@@ -215,7 +215,7 @@ def test_stats_excludes_expired_verifications(env):
         conn.executemany("INSERT INTO verified_users (user_id, verified_at) VALUES (?, ?)",
                          [(1, time.time()), (2, time.time() - 40 * 86400)])
         conn.commit()
-    env.cache.set("setting_captcha_verification_days", "30")
+    env.cache.insert("setting_captcha_verification_days", "30")
     env.commands.handle_stats(make_message(chat_id=GROUP_ID, chat_type="supergroup", user_id=1,
                                            text="/stats"))
     assert "Verified users: 1" in _replied_text(env.bot)

@@ -111,7 +111,7 @@ def _stub_send_photo(bot, start_id=9000):
 
 def test_photo_with_spam_caption_goes_to_spam_topic(handler_env, tmp_path):
     handler, bot, cache, _ = handler_env
-    cache.set("spam_topic_id", 777)
+    cache.insert("spam_topic_id", 777)
     _enable_keyword_spam(handler, tmp_path)
     message = make_message(
         content_type="photo", text=None, caption="New PROMO today",
@@ -129,7 +129,7 @@ def test_photo_with_spam_caption_goes_to_spam_topic(handler_env, tmp_path):
 
 def test_text_spam_goes_to_spam_topic(handler_env, tmp_path):
     handler, bot, cache, _ = handler_env
-    cache.set("spam_topic_id", 777)
+    cache.insert("spam_topic_id", 777)
     _enable_keyword_spam(handler, tmp_path)
     message = make_message(text="New PROMO today")
 
@@ -147,12 +147,12 @@ def test_text_spam_goes_to_spam_topic(handler_env, tmp_path):
 
 def test_photo_without_caption_is_not_spam(handler_env, tmp_path):
     handler, bot, cache, db_path = handler_env
-    cache.set("spam_topic_id", 777)
+    cache.insert("spam_topic_id", 777)
     _enable_keyword_spam(handler, tmp_path)
     user_id = 101
     thread_id = 555
     _seed_topic(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
     _stub_send_photo(bot)
     message = make_message(
         content_type="photo", text=None, caption=None,
@@ -167,7 +167,7 @@ def test_photo_without_caption_is_not_spam(handler_env, tmp_path):
 
 def test_album_uncaptioned_then_spam_caption_all_go_to_spam_topic(handler_env, tmp_path):
     handler, bot, cache, _ = handler_env
-    cache.set("spam_topic_id", 777)
+    cache.insert("spam_topic_id", 777)
     _enable_keyword_spam(handler, tmp_path)
     first = _album_photo(11, caption=None)
     second = _album_photo(12, caption="New PROMO today")
@@ -183,7 +183,7 @@ def test_album_uncaptioned_then_spam_caption_all_go_to_spam_topic(handler_env, t
 
 def test_album_spam_caption_then_uncaptioned_sibling_goes_to_spam_topic(handler_env, tmp_path):
     handler, bot, cache, _ = handler_env
-    cache.set("spam_topic_id", 777)
+    cache.insert("spam_topic_id", 777)
     _enable_keyword_spam(handler, tmp_path)
     first = _album_photo(21, caption="New PROMO today")
     second = _album_photo(22, caption=None)
@@ -199,12 +199,12 @@ def test_album_spam_caption_then_uncaptioned_sibling_goes_to_spam_topic(handler_
 
 def test_album_clean_caption_goes_to_user_topic(handler_env, tmp_path):
     handler, bot, cache, db_path = handler_env
-    cache.set("spam_topic_id", 777)
+    cache.insert("spam_topic_id", 777)
     _enable_keyword_spam(handler, tmp_path)
     user_id = 101
     thread_id = 555
     _seed_topic(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
     _stub_send_photo(bot)
 
     first = _album_photo(31, caption=None)
@@ -219,13 +219,13 @@ def test_album_clean_caption_goes_to_user_topic(handler_env, tmp_path):
 
 def test_album_without_captions_goes_to_user_topic_after_flush(handler_env, tmp_path):
     handler, bot, cache, db_path = handler_env
-    cache.set("spam_topic_id", 777)
+    cache.insert("spam_topic_id", 777)
     _enable_keyword_spam(handler, tmp_path)
     handler._album_settle_seconds = None
     user_id = 101
     thread_id = 555
     _seed_topic(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
     _stub_send_photo(bot)
 
     first = _album_photo(41, caption=None)
@@ -245,7 +245,7 @@ def test_forward_user_message_to_existing_topic(handler_env):
     user_id = 101
     thread_id = 555
     _seed_topic(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
 
     forwarded = MagicMock(spec=Message)
     forwarded.message_id = 9001
@@ -274,8 +274,8 @@ def test_stale_topic_compensation_recreates_and_retries(handler_env):
     stale_thread_id = 111
     new_thread_id = 222
     _seed_topic(db_path, user_id, stale_thread_id)
-    cache.set(f"chat_{user_id}_threadid", stale_thread_id)
-    cache.set(f"threadid_{stale_thread_id}_userid", user_id)
+    cache.insert(f"chat_{user_id}_threadid", stale_thread_id)
+    cache.insert(f"threadid_{stale_thread_id}_userid", user_id)
 
     forwarded = MagicMock(spec=Message)
     forwarded.message_id = 8002
@@ -416,7 +416,7 @@ def test_partial_long_text_resumes_after_stale_topic(handler_env):
     stale_thread_id = 333
     new_thread_id = 444
     _seed_topic(db_path, user_id, stale_thread_id)
-    cache.set(f"chat_{user_id}_threadid", stale_thread_id)
+    cache.insert(f"chat_{user_id}_threadid", stale_thread_id)
 
     long_text = ("hello world\n" * 400)
     assert len(long_text) > 4096
@@ -508,7 +508,7 @@ def test_full_reply_from_user_maps_to_source_message(handler_env):
     admin_msg_id = 11
     user_copy_id = 22
     _seed_topic(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
     with sqlite3.connect(db_path) as conn:
         conn.execute(
             "INSERT INTO messages (received_id, forwarded_id, topic_id, in_group) VALUES (?, ?, ?, ?)",
@@ -545,7 +545,7 @@ def test_manual_quote_from_user_forwards_excerpt(handler_env):
     admin_msg_id = 11
     user_copy_id = 22
     _seed_topic(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
     with sqlite3.connect(db_path) as conn:
         conn.execute(
             "INSERT INTO messages (received_id, forwarded_id, topic_id, in_group) VALUES (?, ?, ?, ?)",
@@ -591,7 +591,7 @@ def test_auto_quote_keeps_full_reply_behavior(handler_env):
     admin_msg_id = 11
     user_copy_id = 22
     _seed_topic(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
     with sqlite3.connect(db_path) as conn:
         conn.execute(
             "INSERT INTO messages (received_id, forwarded_id, topic_id, in_group) VALUES (?, ?, ?, ?)",
@@ -668,7 +668,7 @@ def test_unmapped_quote_embeds_excerpt_as_blockquote(handler_env):
     user_id = 101
     thread_id = 555
     _seed_topic(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
 
     forwarded = MagicMock(spec=Message)
     forwarded.message_id = 9005
@@ -698,7 +698,7 @@ def test_invalid_quote_falls_back_to_embed_and_full_reply(handler_env):
     admin_msg_id = 11
     user_copy_id = 22
     _seed_topic(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
     with sqlite3.connect(db_path) as conn:
         conn.execute(
             "INSERT INTO messages (received_id, forwarded_id, topic_id, in_group) VALUES (?, ?, ?, ?)",
@@ -777,7 +777,7 @@ def test_user_reply_to_deleted_group_message_forwards_without_reply(handler_env)
     user_id = 101
     thread_id = 555
     admin_msg_id, user_copy_id = _seed_admin_copy(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
 
     forwarded = MagicMock(spec=Message)
     forwarded.message_id = 9100
@@ -867,7 +867,7 @@ def test_sticker_reply_to_deleted_message_retries_without_reply(handler_env):
     user_id = 101
     thread_id = 555
     admin_msg_id, user_copy_id = _seed_admin_copy(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
 
     forwarded = MagicMock(spec=Message)
     forwarded.message_id = 9101
@@ -903,7 +903,7 @@ def test_photo_reply_to_deleted_message_retries_without_reply(handler_env):
     user_id = 101
     thread_id = 555
     admin_msg_id, user_copy_id = _seed_admin_copy(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
 
     forwarded = MagicMock(spec=Message)
     forwarded.message_id = 9102
@@ -941,7 +941,7 @@ def test_quoted_reply_to_deleted_message_drops_reply_not_quote_fallback(handler_
     user_id = 101
     thread_id = 555
     admin_msg_id, user_copy_id = _seed_admin_copy(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
 
     forwarded = MagicMock(spec=Message)
     forwarded.message_id = 9103
@@ -976,7 +976,7 @@ def test_invalid_quote_then_missing_reply_embeds_excerpt_without_reply(handler_e
     user_id = 101
     thread_id = 555
     admin_msg_id, user_copy_id = _seed_admin_copy(db_path, user_id, thread_id)
-    cache.set(f"chat_{user_id}_threadid", thread_id)
+    cache.insert(f"chat_{user_id}_threadid", thread_id)
 
     forwarded = MagicMock(spec=Message)
     forwarded.message_id = 9104

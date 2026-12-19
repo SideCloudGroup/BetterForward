@@ -1,10 +1,10 @@
 """Main bot class for BetterForward."""
 
 import pytz
-from diskcache import Cache
+from cachebox import VTTLCache
 from telebot import types, TeleBot
 
-from src.config import logger, _
+from src.config import CACHE_SWEEP_INTERVAL, logger, _
 from src.database import Database
 from src.handlers.admin_handler import AdminHandler
 from src.handlers.callback_handler import CallbackHandler
@@ -43,7 +43,7 @@ class TGBot:
         self.database = Database(db_path)
 
         # Initialize cache
-        self.cache = Cache()
+        self.cache = VTTLCache(maxsize=0, sweep_interval=CACHE_SWEEP_INTERVAL)
 
         # Load settings into cache
         self.load_settings()
@@ -202,7 +202,7 @@ class TGBot:
         """Load settings from database into cache."""
         settings = self.database.get_all_settings()
         for key, value in settings.items():
-            self.cache.set(f"setting_{key}", value)
+            self.cache.insert(f"setting_{key}", value)
 
     def update_self_time_zone(self):
         """Update the timezone from cache and propagate to all handlers."""
@@ -251,7 +251,7 @@ class TGBot:
             # Load existing spam topic ID into cache
             try:
                 spam_topic_id = int(spam_topic_id)
-                self.cache.set("spam_topic_id", spam_topic_id)
+                self.cache.insert("spam_topic_id", spam_topic_id)
                 logger.info(_("Spam topic loaded: {}").format(spam_topic_id))
             except (ValueError, TypeError):
                 logger.error(_("Invalid spam topic ID in database: {}").format(spam_topic_id))
@@ -269,7 +269,7 @@ class TGBot:
             )
             spam_topic_id = topic["message_thread_id"]
             self.database.set_setting('spam_topic', str(spam_topic_id))
-            self.cache.set("spam_topic_id", spam_topic_id)
+            self.cache.insert("spam_topic_id", spam_topic_id)
             logger.info(_("Spam topic created with ID: {}").format(spam_topic_id))
 
             # Send a pin message to the spam topic (silently)
@@ -289,7 +289,7 @@ class TGBot:
         """Reset spam topic by creating a new one."""
         try:
             # settings.value is NOT NULL; _create_spam_topic overwrites the stored ID.
-            self.cache.delete("spam_topic_id")
+            self.cache.pop("spam_topic_id", None)
             self._create_spam_topic()
             return True
         except Exception as e:
@@ -309,4 +309,6 @@ class TGBot:
         logger.info(_("Stopping bot..."))
         self.message_queue_manager.stop()
         self.bot.stop_bot()
+        self.message_handler.stop()
+        self.cache.stop_sweeper()
         logger.info(_("Bot stopped"))
