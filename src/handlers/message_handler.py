@@ -4,10 +4,11 @@ import threading
 import time
 
 import pytz
+from cachebox import VTTLCache
 from telebot.apihelper import ApiTelegramException, create_forum_topic
 from telebot.types import Message, ReplyParameters
 
-from src.config import logger, _
+from src.config import CACHE_SWEEP_INTERVAL, logger, _
 from src.utils.captcha import captcha_serialized, parse_captcha_config, pick_captcha_type
 from src.utils.db_helper import get_db_connection
 from src.utils.helpers import (
@@ -57,10 +58,14 @@ class MessageHandler:
         self.captcha_manager.on_verified = self._replay_verified_messages
         self._album_lock = threading.Lock()
         self._album_pending = {}
-        self._album_spam = {}
-        self._album_clean = {}
+        self._album_spam = VTTLCache(maxsize=0, sweep_interval=CACHE_SWEEP_INTERVAL)
+        self._album_clean = VTTLCache(maxsize=0, sweep_interval=CACHE_SWEEP_INTERVAL)
         self._album_timers = {}
         self._album_settle_seconds = ALBUM_SETTLE_SECONDS
+
+    def stop(self):
+        self._album_spam.stop_sweeper()
+        self._album_clean.stop_sweeper()
 
     def _replay_verified_messages(self, user_id):
         for message in self.captcha_manager.take_messages(user_id):
@@ -175,28 +180,18 @@ class MessageHandler:
         chat_id = getattr(getattr(message, "chat", None), "id", None)
         return f"{chat_id}:{user_id}:{group_id}"
 
-    def _expired_album_entry(self, store: dict, key: str):
-        entry = store.get(key)
-        if entry is None:
-            return None
-        value, expires = entry
-        if expires <= time.time():
-            store.pop(key, None)
-            return None
-        return value
-
     def _peek_album_spam(self, group_key: str):
-        return self._expired_album_entry(self._album_spam, group_key)
+        return self._album_spam.get(group_key)
 
     def _peek_album_clean(self, group_key: str) -> bool:
-        return self._expired_album_entry(self._album_clean, group_key) is not None
+        return self._album_clean.contains(group_key)
 
     def _remember_album_spam(self, group_key: str, spam_info):
-        self._album_spam[group_key] = (spam_info or {}, time.time() + ALBUM_DECISION_TTL)
+        self._album_spam.insert(group_key, spam_info or {}, ttl=ALBUM_DECISION_TTL)
         self._album_clean.pop(group_key, None)
 
     def _remember_album_clean(self, group_key: str):
-        self._album_clean[group_key] = (True, time.time() + ALBUM_DECISION_TTL)
+        self._album_clean.insert(group_key, True, ttl=ALBUM_DECISION_TTL)
 
     def _cancel_album_timer_locked(self, group_key: str):
         timer = self._album_timers.pop(group_key, None)
@@ -584,8 +579,8 @@ class MessageHandler:
         cursor.execute("DELETE FROM topics WHERE thread_id = ?", (thread_id,))
         cursor.execute("DELETE FROM messages WHERE topic_id = ?", (thread_id,))
         cursor.connection.commit()
-        self.cache.delete(f"threadid_{thread_id}_userid")
-        self.cache.delete(f"chat_{user_id}_threadid")
+        self.cache.pop(f"threadid_{thread_id}_userid", None)
+        self.cache.pop(f"chat_{user_id}_threadid", None)
         logger.warning(_("Stale topic {} for user {} removed").format(thread_id, user_id))
 
     def _get_or_create_thread(self, message: Message, cursor, db) -> int:
@@ -620,7 +615,7 @@ class MessageHandler:
                 send_and_pin_user_info(self.bot, self.group_id, thread_id, pin_text)
             else:
                 thread_id = thread_id[0]
-            self.cache.set(f"chat_{userid}_threadid", thread_id)
+            self.cache.insert(f"chat_{userid}_threadid", thread_id)
         return thread_id
 
     def _fallback_forward_to_general(self, message: Message, error: Exception) -> None:
@@ -720,7 +715,7 @@ class MessageHandler:
             user_id = user_id[0] if user_id is not None else None
 
         if user_id is not None:
-            self.cache.set(f"threadid_{message.message_thread_id}_userid", user_id)
+            self.cache.insert(f"threadid_{message.message_thread_id}_userid", user_id)
             reply_id = self._get_reply_id(message, message.message_thread_id, cursor, in_group=True)
 
             try:

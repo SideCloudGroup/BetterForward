@@ -63,7 +63,7 @@ class AdminHandler:
 
     def set_operator(self, user_id: int):
         """Remember which admin started the current multi-step admin flow."""
-        self.cache.set(self.OPERATOR_CACHE_KEY, int(user_id), 600)
+        self.cache.insert(self.OPERATOR_CACHE_KEY, int(user_id), ttl=600)
 
     def _is_group_admin(self, user_id: int) -> bool:
         try:
@@ -369,9 +369,9 @@ class AdminHandler:
             self.bot.send_message(self.group_id, _("Invalid input"))
             return
 
-        self.cache.set("auto_response_key", message.text, 300)
+        self.cache.insert("auto_response_key", message.text, ttl=300)
         # Plain keywords stay exact matches; only metacharacter patterns become regex.
-        self.cache.set("auto_response_regex", looks_like_regex(message.text), 300)
+        self.cache.insert("auto_response_regex", looks_like_regex(message.text), ttl=300)
         self.add_auto_response_value(message)
 
     def add_auto_response_value(self, message: Message):
@@ -414,29 +414,29 @@ class AdminHandler:
                                   _("The operation has timed out. Please initiate the process again."))
             return
 
-        self.cache.set("auto_response_key", self.cache.get("auto_response_key"), 300)
+        self.cache.insert("auto_response_key", self.cache.get("auto_response_key"), ttl=300)
 
         match message.content_type:
             case "photo":
-                self.cache.set("auto_response_value", message.photo[-1].file_id, 300)
-                self.cache.set("auto_response_type", "photo", 300)
+                self.cache.insert("auto_response_value", message.photo[-1].file_id, ttl=300)
+                self.cache.insert("auto_response_type", "photo", ttl=300)
             case "text":
-                self.cache.set("auto_response_value", message.text, 300)
-                self.cache.set("auto_response_type", "text", 300)
+                self.cache.insert("auto_response_value", message.text, ttl=300)
+                self.cache.insert("auto_response_type", "text", ttl=300)
             case "sticker":
-                self.cache.set("auto_response_value", message.sticker.file_id, 300)
-                self.cache.set("auto_response_type", "sticker", 300)
+                self.cache.insert("auto_response_value", message.sticker.file_id, ttl=300)
+                self.cache.insert("auto_response_type", "sticker", ttl=300)
             case "video":
-                self.cache.set("auto_response_value", message.video.file_id, 300)
-                self.cache.set("auto_response_type", "video", 300)
+                self.cache.insert("auto_response_value", message.video.file_id, ttl=300)
+                self.cache.insert("auto_response_type", "video", ttl=300)
             case "document":
-                self.cache.set("auto_response_value", message.document.file_id, 300)
-                self.cache.set("auto_response_type", "document", 300)
+                self.cache.insert("auto_response_value", message.document.file_id, ttl=300)
+                self.cache.insert("auto_response_type", "document", ttl=300)
             case _:
                 self.bot.send_message(self.group_id, _("Unsupported message type"))
                 return
 
-        self.cache.set("auto_response_regex", self.cache.get("auto_response_regex"), 300)
+        self.cache.insert("auto_response_regex", self.cache.get("auto_response_regex"), ttl=300)
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("✅" + _("Yes"),
                                               callback_data=json.dumps({"action": "set_auto_response_time",
@@ -452,8 +452,8 @@ class AdminHandler:
         """Handle callback for auto response time setting."""
         self.bot.delete_message(self.group_id, message.message_id)
         if data["value"] == "no":
-            self.cache.set("auto_response_start_time", None, 300)
-            self.cache.set("auto_response_end_time", None, 300)
+            self.cache.insert("auto_response_start_time", None, ttl=300)
+            self.cache.insert("auto_response_end_time", None, ttl=300)
             self.process_add_auto_reply(message)
         elif data["value"] == "yes":
             msg = self.bot.send_message(self.group_id,
@@ -466,7 +466,7 @@ class AdminHandler:
             return
         try:
             start_time = datetime.strptime(message.text, "%H:%M").time()
-            self.cache.set("auto_response_start_time", start_time, 300)
+            self.cache.insert("auto_response_start_time", start_time, ttl=300)
             msg = self.bot.send_message(self.group_id,
                                         _("Please enter the end time in HH:MM format (24-hour clock):"))
             self.bot.register_next_step_handler(msg, self.set_auto_response_end_time)
@@ -482,7 +482,7 @@ class AdminHandler:
             return
         try:
             end_time = datetime.strptime(message.text, "%H:%M").time()
-            self.cache.set("auto_response_end_time", end_time, 300)
+            self.cache.insert("auto_response_end_time", end_time, ttl=300)
             self.process_add_auto_reply(message)
         except ValueError:
             msg = self.bot.send_message(self.group_id,
@@ -873,7 +873,7 @@ class AdminHandler:
             self.bot.register_next_step_handler(msg, self.process_captcha_verification_days)
             return
         self.database.set_setting(VERIFICATION_DAYS_SETTING, str(days))
-        self.cache.set(f"setting_{VERIFICATION_DAYS_SETTING}", str(days))
+        self.cache.insert(f"setting_{VERIFICATION_DAYS_SETTING}", str(days))
         self.captcha_settings_menu(message)
 
     def toggle_captcha(self, message: Message, value: str):
@@ -961,7 +961,7 @@ class AdminHandler:
         if message.content_type != "text" or not (message.text or "").strip():
             self.bot.send_message(self.group_id, _("Invalid input"))
             return
-        self.cache.set("captcha_qa_question", message.text.strip(), 300)
+        self.cache.insert("captcha_qa_question", message.text.strip(), ttl=300)
         msg = self.bot.send_message(
             self.group_id,
             _("Please send the accepted answers. One per line, or separate with |.\n"
@@ -973,7 +973,7 @@ class AdminHandler:
         if not self._accept_admin_step(message, self.process_captcha_qa_answers):
             return
         if isinstance(message.text, str) and message.text.startswith("/cancel"):
-            self.cache.delete("captcha_qa_question")
+            self.cache.pop("captcha_qa_question", None)
             self.bot.send_message(self.group_id, _("Operation cancelled"))
             return
         question = self.cache.get("captcha_qa_question")
@@ -990,7 +990,7 @@ class AdminHandler:
             return
         config = self._load_captcha_config()
         if len(config.get("qa") or []) >= QA_MAX_ITEMS:
-            self.cache.delete("captcha_qa_question")
+            self.cache.pop("captcha_qa_question", None)
             self.bot.send_message(self.group_id, _("Maximum number of questions reached."))
             return
         config.setdefault("qa", []).append({
@@ -999,7 +999,7 @@ class AdminHandler:
             "answers": answers,
         })
         self._save_captcha_config(config)
-        self.cache.delete("captcha_qa_question")
+        self.cache.pop("captcha_qa_question", None)
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("⬅️" + _("Back"),
                                               callback_data=json.dumps({"action": "captcha_qa_settings"})))
@@ -1148,7 +1148,7 @@ class AdminHandler:
             return
         
         self.database.set_setting('tguard_api_url', api_url)
-        self.cache.set("setting_tguard_api_url", api_url)
+        self.cache.insert("setting_tguard_api_url", api_url)
         
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("⬅️" + _("Back"),
@@ -1183,7 +1183,7 @@ class AdminHandler:
             return
         
         self.database.set_setting('tguard_api_key', api_key)
-        self.cache.set("setting_tguard_api_key", api_key)
+        self.cache.insert("setting_tguard_api_key", api_key)
         
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("⬅️" + _("Back"),
@@ -1221,7 +1221,7 @@ class AdminHandler:
     def set_time_zone(self, message: Message, value: str):
         """Set the time zone."""
         self.database.set_setting('time_zone', value)
-        self.cache.set("setting_time_zone", value)
+        self.cache.insert("setting_time_zone", value)
 
         # Update timezone for all components
         self.time_zone = pytz.timezone(value)
@@ -1326,8 +1326,8 @@ class AdminHandler:
             return
 
         # Store the message content and type in cache
-        self.cache.set("broadcast_content", content, 300)
-        self.cache.set("broadcast_content_type", content_type, 300)
+        self.cache.insert("broadcast_content", content, ttl=300)
+        self.cache.insert("broadcast_content_type", content_type, ttl=300)
 
         # Send preview message with confirmation button
         markup = types.InlineKeyboardMarkup()
@@ -1380,13 +1380,13 @@ class AdminHandler:
                     logger.error(_("Failed to send message to user {}").format(user_id))
 
         self.bot.send_message(self.group_id, _("Broadcast message sent successfully."))
-        self.cache.delete("broadcast_content")
-        self.cache.delete("broadcast_content_type")
+        self.cache.pop("broadcast_content", None)
+        self.cache.pop("broadcast_content_type", None)
 
     def cancel_broadcast(self):
         """Cancel broadcast operation."""
-        self.cache.delete("broadcast_content")
-        self.cache.delete("broadcast_content_type")
+        self.cache.pop("broadcast_content", None)
+        self.cache.pop("broadcast_content_type", None)
 
     # Spam Keywords Management
     def spam_keywords_menu(self, message: Message):
@@ -1497,7 +1497,7 @@ class AdminHandler:
         page_keywords = keywords[start_idx:end_idx]
 
         # Store keywords in cache for callback access
-        self.cache.set("spam_keywords_page", keywords, 300)
+        self.cache.insert("spam_keywords_page", keywords, ttl=300)
 
         markup = types.InlineKeyboardMarkup()
         back_button = types.InlineKeyboardButton("⬅️" + _("Back"),
@@ -1655,7 +1655,7 @@ class AdminHandler:
     def set_blocked_reply_enabled(self, message: Message, value: str):
         """Toggle blocked user auto-reply."""
         self.database.set_setting('blocked_user_reply_enabled', value)
-        self.cache.set("setting_blocked_user_reply_enabled", value)
+        self.cache.insert("setting_blocked_user_reply_enabled", value)
 
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("⬅️" + _("Back"),
@@ -1699,7 +1699,7 @@ class AdminHandler:
             reply_message = None
 
         self.database.set_setting('blocked_user_reply_message', reply_message)
-        self.cache.set("setting_blocked_user_reply_message", reply_message)
+        self.cache.insert("setting_blocked_user_reply_message", reply_message)
 
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("⬅️" + _("Back"),
@@ -1717,7 +1717,7 @@ class AdminHandler:
     def clear_blocked_reply_message(self, message: Message):
         """Clear blocked user reply message."""
         self.database.set_setting('blocked_user_reply_message', None)
-        self.cache.set("setting_blocked_user_reply_message", None)
+        self.cache.insert("setting_blocked_user_reply_message", None)
 
         markup = types.InlineKeyboardMarkup()
         markup.add(types.InlineKeyboardButton("⬅️" + _("Back"),
