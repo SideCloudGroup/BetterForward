@@ -9,6 +9,8 @@ from telebot.types import Message
 
 from src.handlers.message_handler import MessageHandler
 from src.utils.permissions import PermissionManager
+from src.utils.spam_detector_manager import SpamDetectorManager
+from src.utils.spam_detectors import KeywordSpamDetector
 from tests.helpers import (
     init_core_db,
     make_api_error,
@@ -66,6 +68,176 @@ def test_is_topic_missing_error_detects_known_markers():
     assert MessageHandler._is_topic_missing_error(make_api_error("TOPIC_DELETED"))
     assert MessageHandler._is_topic_missing_error(make_api_error("Bad Request: topic not found"))
     assert not MessageHandler._is_topic_missing_error(make_api_error("Forbidden: bot was blocked"))
+
+
+def _enable_keyword_spam(handler, tmp_path, keyword="promo"):
+    detector = KeywordSpamDetector(str(tmp_path / "keywords.json"))
+    detector.add_keyword(keyword)
+    handler.spam_detector_manager = SpamDetectorManager()
+    handler.spam_detector_manager.register_detector(detector)
+    return detector
+
+
+def _album_photo(message_id, *, caption=None, media_group_id="album-1", user_id=101):
+    return make_message(
+        message_id=message_id,
+        chat_id=user_id,
+        user_id=user_id,
+        content_type="photo",
+        text=None,
+        caption=caption,
+        photo=[SimpleNamespace(file_id=f"photo-{message_id}")],
+        media_group_id=media_group_id,
+    )
+
+
+def _assert_photos_go_to_thread(bot, thread_id, count):
+    assert bot.send_photo.call_count == count
+    for call in bot.send_photo.call_args_list:
+        assert call.kwargs["message_thread_id"] == thread_id
+        assert call.kwargs["disable_notification"] is True
+
+
+def _stub_send_photo(bot, start_id=9000):
+    ids = iter(range(start_id, start_id + 1000))
+
+    def factory(*args, **kwargs):
+        forwarded = MagicMock(spec=Message)
+        forwarded.message_id = next(ids)
+        return forwarded
+
+    bot.send_photo.side_effect = factory
+
+
+def test_photo_with_spam_caption_goes_to_spam_topic(handler_env, tmp_path):
+    handler, bot, cache, _ = handler_env
+    cache.set("spam_topic_id", 777)
+    _enable_keyword_spam(handler, tmp_path)
+    message = make_message(
+        content_type="photo", text=None, caption="New PROMO today",
+        photo=[SimpleNamespace(file_id="photo-id")],
+    )
+
+    with patch.object(handler, "_get_or_create_thread", return_value=None) as user_thread:
+        handler.handle_message(message)
+
+    user_thread.assert_not_called()
+    bot.send_photo.assert_called_once()
+    assert bot.send_photo.call_args.kwargs["message_thread_id"] == 777
+    assert bot.send_photo.call_args.kwargs["disable_notification"] is True
+
+
+def test_text_spam_goes_to_spam_topic(handler_env, tmp_path):
+    handler, bot, cache, _ = handler_env
+    cache.set("spam_topic_id", 777)
+    _enable_keyword_spam(handler, tmp_path)
+    message = make_message(text="New PROMO today")
+
+    with patch.object(handler, "_get_or_create_thread", return_value=None) as user_thread:
+        handler.handle_message(message)
+
+    user_thread.assert_not_called()
+    spam_forwards = [
+        call for call in bot.send_message.call_args_list
+        if call.kwargs.get("message_thread_id") == 777 and call.kwargs.get("text") == "New PROMO today"
+    ]
+    assert len(spam_forwards) == 1
+    assert spam_forwards[0].kwargs["disable_notification"] is True
+
+
+def test_photo_without_caption_is_not_spam(handler_env, tmp_path):
+    handler, bot, cache, db_path = handler_env
+    cache.set("spam_topic_id", 777)
+    _enable_keyword_spam(handler, tmp_path)
+    user_id = 101
+    thread_id = 555
+    _seed_topic(db_path, user_id, thread_id)
+    cache.set(f"chat_{user_id}_threadid", thread_id)
+    _stub_send_photo(bot)
+    message = make_message(
+        content_type="photo", text=None, caption=None,
+        photo=[SimpleNamespace(file_id="photo-id")],
+    )
+
+    handler.handle_message(message)
+
+    bot.send_photo.assert_called_once()
+    assert bot.send_photo.call_args.kwargs["message_thread_id"] == thread_id
+
+
+def test_album_uncaptioned_then_spam_caption_all_go_to_spam_topic(handler_env, tmp_path):
+    handler, bot, cache, _ = handler_env
+    cache.set("spam_topic_id", 777)
+    _enable_keyword_spam(handler, tmp_path)
+    first = _album_photo(11, caption=None)
+    second = _album_photo(12, caption="New PROMO today")
+
+    with patch.object(handler, "_get_or_create_thread", return_value=None) as user_thread:
+        handler.handle_message(first)
+        handler.handle_message(second)
+
+    user_thread.assert_not_called()
+    _assert_photos_go_to_thread(bot, 777, 2)
+    assert [call.kwargs["photo"] for call in bot.send_photo.call_args_list] == ["photo-11", "photo-12"]
+
+
+def test_album_spam_caption_then_uncaptioned_sibling_goes_to_spam_topic(handler_env, tmp_path):
+    handler, bot, cache, _ = handler_env
+    cache.set("spam_topic_id", 777)
+    _enable_keyword_spam(handler, tmp_path)
+    first = _album_photo(21, caption="New PROMO today")
+    second = _album_photo(22, caption=None)
+
+    with patch.object(handler, "_get_or_create_thread", return_value=None) as user_thread:
+        handler.handle_message(first)
+        handler.handle_message(second)
+
+    user_thread.assert_not_called()
+    _assert_photos_go_to_thread(bot, 777, 2)
+    assert [call.kwargs["photo"] for call in bot.send_photo.call_args_list] == ["photo-21", "photo-22"]
+
+
+def test_album_clean_caption_goes_to_user_topic(handler_env, tmp_path):
+    handler, bot, cache, db_path = handler_env
+    cache.set("spam_topic_id", 777)
+    _enable_keyword_spam(handler, tmp_path)
+    user_id = 101
+    thread_id = 555
+    _seed_topic(db_path, user_id, thread_id)
+    cache.set(f"chat_{user_id}_threadid", thread_id)
+    _stub_send_photo(bot)
+
+    first = _album_photo(31, caption=None)
+    second = _album_photo(32, caption="weekend photos")
+    handler.handle_message(first)
+    handler.handle_message(second)
+
+    assert bot.send_photo.call_count == 2
+    for call in bot.send_photo.call_args_list:
+        assert call.kwargs["message_thread_id"] == thread_id
+
+
+def test_album_without_captions_goes_to_user_topic_after_flush(handler_env, tmp_path):
+    handler, bot, cache, db_path = handler_env
+    cache.set("spam_topic_id", 777)
+    _enable_keyword_spam(handler, tmp_path)
+    handler._album_settle_seconds = None
+    user_id = 101
+    thread_id = 555
+    _seed_topic(db_path, user_id, thread_id)
+    cache.set(f"chat_{user_id}_threadid", thread_id)
+    _stub_send_photo(bot)
+
+    first = _album_photo(41, caption=None)
+    second = _album_photo(42, caption=None)
+    handler.handle_message(first)
+    handler.handle_message(second)
+    bot.send_photo.assert_not_called()
+
+    handler._flush_album_group(handler._album_group_key(first))
+    assert bot.send_photo.call_count == 2
+    for call in bot.send_photo.call_args_list:
+        assert call.kwargs["message_thread_id"] == thread_id
 
 
 def test_forward_user_message_to_existing_topic(handler_env):

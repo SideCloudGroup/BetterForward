@@ -1,5 +1,6 @@
 """Message handling module."""
 
+import threading
 import time
 
 import pytz
@@ -20,6 +21,10 @@ from src.utils.helpers import (
 from src.utils.message_permissions import classify_message_permissions
 from src.utils.message_split import split_caption, split_html_text
 from src.utils.stats import record_incoming, record_outgoing
+
+TELEGRAM_ALBUM_LIMIT = 10
+ALBUM_SETTLE_SECONDS = 1.0
+ALBUM_DECISION_TTL = 120.0
 
 
 class PartialSendError(Exception):
@@ -50,6 +55,12 @@ class MessageHandler:
         self.permission_manager = permission_manager or getattr(bot_instance, "permission_manager", None)
         self.reaction_ack = reaction_ack
         self.captcha_manager.on_verified = self._replay_verified_messages
+        self._album_lock = threading.Lock()
+        self._album_pending = {}
+        self._album_spam = {}
+        self._album_clean = {}
+        self._album_timers = {}
+        self._album_settle_seconds = ALBUM_SETTLE_SECONDS
 
     def _replay_verified_messages(self, user_id):
         for message in self.captcha_manager.take_messages(user_id):
@@ -121,112 +132,20 @@ class MessageHandler:
                 message.from_user.id, ", ".join(denied_permissions), processing_time))
             return
 
-        # Check for spam using detector manager
-        is_spam_detected = False
-        spam_info = None
+        if self._handle_spam_and_album(message, msg_text, msg_caption, start_time):
+            return
 
-        if self.spam_detector_manager:
-            is_spam_detected, spam_info = self.spam_detector_manager.detect_spam(message)
+        self._deliver_verified_user_message(message, msg_text, msg_caption, cursor, db, start_time)
 
-            if is_spam_detected:
-                # Get spam topic ID from cache
-                spam_topic_id = self.cache.get("spam_topic_id")
-                if spam_topic_id is None:
-                    # Fallback to main topic if spam topic not configured
-                    spam_topic_id = None
-                    logger.warning(_("Spam topic not configured, using main topic"))
-
-                # Forward directly to spam topic without creating user thread
-                try:
-                    fwd_msgs = self._send_message_by_type(message, msg_text, msg_caption,
-                                                          self.group_id, spam_topic_id, None, silent=True)
-
-                    # Build alert message based on detection info
-                    alert_msg = f"🚫 {_('[Spam Detected]')}\n"
-                    alert_msg += f"{_('User ID')}: {message.from_user.id}\n"
-
-                    if spam_info:
-                        if "detector" in spam_info:
-                            alert_msg += f"{_('Detector')}: {spam_info['detector']}\n"
-                        if "method" in spam_info:
-                            alert_msg += f"{_('Method')}: {spam_info['method']}\n"
-                        if "matched" in spam_info:
-                            alert_msg += f"{_('Matched')}: {spam_info['matched']}\n"
-                        if "confidence" in spam_info:
-                            alert_msg += f"{_('Confidence')}: {spam_info['confidence']:.2%}\n"
-
-                    self.bot.send_message(
-                        self.group_id,
-                        alert_msg,
-                        message_thread_id=spam_topic_id,
-                        reply_to_message_id=fwd_msgs[0].message_id,
-                        disable_notification=True
-                    )
-                except (PartialSendError, ApiTelegramException) as e:
-                    api_error = e.cause if isinstance(e, PartialSendError) else e
-                    # If spam topic not found, try to recreate it
-                    if self._is_topic_missing_error(api_error):
-                        logger.warning(_("Spam topic not found, attempting to recreate..."))
-                        if self.bot_instance:
-                            try:
-                                self.bot_instance._create_spam_topic()
-                                spam_topic_id = self.cache.get("spam_topic_id")
-                                logger.info(_("Spam topic recreated, retrying message forward..."))
-
-                                # Retry forwarding
-                                fwd_msgs = self._send_message_by_type(message, msg_text, msg_caption,
-                                                                      self.group_id, spam_topic_id, None, silent=True)
-
-                                # Build and send alert message
-                                alert_msg = f"🚫 {_('[Spam Detected]')}\n"
-                                alert_msg += f"{_('User ID')}: {message.from_user.id}\n"
-                                if spam_info:
-                                    if "detector" in spam_info:
-                                        alert_msg += f"{_('Detector')}: {spam_info['detector']}\n"
-                                    if "method" in spam_info:
-                                        alert_msg += f"{_('Method')}: {spam_info['method']}\n"
-                                    if "matched" in spam_info:
-                                        alert_msg += f"{_('Matched')}: {spam_info['matched']}\n"
-
-                                self.bot.send_message(
-                                    self.group_id,
-                                    alert_msg,
-                                    message_thread_id=spam_topic_id,
-                                    reply_to_message_id=fwd_msgs[0].message_id,
-                                    disable_notification=True
-                                )
-                            except Exception as retry_error:
-                                logger.error(
-                                    _("Failed to recreate spam topic and forward message: {}").format(str(retry_error)))
-                                # Fallback to main topic
-                                self.bot.send_message(
-                                    self.group_id,
-                                    f"⚠️ {_('[Spam - Topic Error]')}\n{_('User ID')}: {message.from_user.id}",
-                                    message_thread_id=None,
-                                    disable_notification=True
-                                )
-                        else:
-                            logger.error(_("Cannot recreate spam topic: bot instance not available"))
-                    else:
-                        logger.error(_("Failed to forward spam message: {}").format(str(api_error)))
-
-                # Log processing time
-                processing_time = (time.time() - start_time) * 1000
-                logger.info(_("Spam message from user {} processed in {:.2f}ms (matched: {})").format(
-                    message.from_user.id, processing_time, (spam_info or {}).get('matched', 'unknown')))
-
-                # Done, return early
-                return
-
-        # Auto response
+    def _deliver_verified_user_message(self, message: Message, msg_text: str, msg_caption: str,
+                                       cursor, db, start_time: float):
+        """Forward a user message that already passed ban, captcha, permission, and spam checks."""
         auto_response = self._handle_auto_response(message)
 
-        # Forward message to group
         thread_id = self._get_or_create_thread(message, cursor, db)
         if thread_id is None:
             return
 
-        # Forward the message (may recreate topic and return a new thread_id)
         fwd_msg, thread_id = self._forward_to_group(message, msg_text, msg_caption, thread_id, cursor, db)
         if fwd_msg is None:
             return
@@ -240,10 +159,237 @@ class MessageHandler:
             self._send_auto_response(self.group_id, auto_response, thread_id=thread_id,
                                      label=_("[Auto Response]"))
 
-        # Log processing time
-        processing_time = (time.time() - start_time) * 1000  # Convert to milliseconds
+        processing_time = (time.time() - start_time) * 1000
         logger.info(_("Message from user {} processed in {:.2f}ms").format(
             message.from_user.id, processing_time))
+
+    @staticmethod
+    def _album_group_key(message: Message) -> str | None:
+        group_id = getattr(message, "media_group_id", None)
+        if not group_id:
+            return None
+        user = getattr(message, "from_user", None)
+        user_id = getattr(user, "id", None)
+        if user_id is None:
+            return None
+        chat_id = getattr(getattr(message, "chat", None), "id", None)
+        return f"{chat_id}:{user_id}:{group_id}"
+
+    def _expired_album_entry(self, store: dict, key: str):
+        entry = store.get(key)
+        if entry is None:
+            return None
+        value, expires = entry
+        if expires <= time.time():
+            store.pop(key, None)
+            return None
+        return value
+
+    def _peek_album_spam(self, group_key: str):
+        return self._expired_album_entry(self._album_spam, group_key)
+
+    def _peek_album_clean(self, group_key: str) -> bool:
+        return self._expired_album_entry(self._album_clean, group_key) is not None
+
+    def _remember_album_spam(self, group_key: str, spam_info):
+        self._album_spam[group_key] = (spam_info or {}, time.time() + ALBUM_DECISION_TTL)
+        self._album_clean.pop(group_key, None)
+
+    def _remember_album_clean(self, group_key: str):
+        self._album_clean[group_key] = (True, time.time() + ALBUM_DECISION_TTL)
+
+    def _cancel_album_timer_locked(self, group_key: str):
+        timer = self._album_timers.pop(group_key, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _reschedule_album_flush_locked(self, group_key: str):
+        self._cancel_album_timer_locked(group_key)
+        delay = self._album_settle_seconds
+        if delay is None:
+            return
+        timer = threading.Timer(delay, self._on_album_settle, args=(group_key,))
+        timer.daemon = True
+        self._album_timers[group_key] = timer
+        timer.start()
+
+    def _on_album_settle(self, group_key: str):
+        with self._album_lock:
+            self._album_timers.pop(group_key, None)
+            pending = self._album_pending.pop(group_key, [])
+            if not pending:
+                return
+            spam_info = self._peek_album_spam(group_key)
+            if spam_info is None:
+                self._remember_album_clean(group_key)
+        if spam_info is not None:
+            for message, msg_text, msg_caption, start_time in pending:
+                self._forward_spam_message(
+                    message, msg_text, msg_caption, spam_info,
+                    notify=False, start_time=start_time)
+            return
+        self._deliver_album_items(pending)
+
+    def _flush_album_group(self, group_key: str | None):
+        """Flush a buffered album. Used by tests and the settle timer."""
+        if group_key:
+            self._on_album_settle(group_key)
+
+    def _deliver_album_items(self, items: list):
+        if not items:
+            return
+        user_id = items[0][0].from_user.id
+        with self.captcha_manager.user_lock(user_id):
+            with get_db_connection(self.db_path) as db:
+                cursor = db.cursor()
+                for message, msg_text, msg_caption, start_time in items:
+                    self._deliver_verified_user_message(
+                        message, msg_text, msg_caption, cursor, db, start_time)
+
+    def _handle_spam_and_album(self, message: Message, msg_text: str, msg_caption: str,
+                               start_time: float) -> bool:
+        """Handle spam detection and media-group association.
+
+        Returns True when the message has been fully handled (spam, buffered, or
+        flushed with its album) and the caller should stop.
+        """
+        group_key = self._album_group_key(message)
+
+        if group_key and self.spam_detector_manager:
+            with self._album_lock:
+                known_spam = self._peek_album_spam(group_key)
+            if known_spam is not None:
+                self._forward_spam_message(
+                    message, msg_text, msg_caption, known_spam,
+                    notify=False, start_time=start_time)
+                return True
+
+        is_spam, spam_info = False, None
+        if self.spam_detector_manager:
+            is_spam, spam_info = self.spam_detector_manager.detect_spam(message)
+
+        if group_key and self.spam_detector_manager:
+            return self._collect_or_flush_album(
+                group_key, message, msg_text, msg_caption, start_time, is_spam, spam_info)
+
+        if is_spam:
+            self._forward_spam_message(
+                message, msg_text, msg_caption, spam_info,
+                notify=True, start_time=start_time)
+            return True
+        return False
+
+    def _collect_or_flush_album(self, group_key: str, message: Message, msg_text: str,
+                                msg_caption: str, start_time: float, is_spam: bool,
+                                spam_info) -> bool:
+        item = (message, msg_text, msg_caption, start_time)
+        detecting_id = message.message_id
+
+        if is_spam:
+            with self._album_lock:
+                self._remember_album_spam(group_key, spam_info)
+                pending = self._album_pending.pop(group_key, [])
+                self._cancel_album_timer_locked(group_key)
+            pending.append(item)
+            pending.sort(key=lambda row: row[0].message_id)
+            for msg, text, caption, started in pending:
+                self._forward_spam_message(
+                    msg, text, caption, spam_info,
+                    notify=msg.message_id == detecting_id,
+                    start_time=started)
+            return True
+
+        flush_clean = None
+        with self._album_lock:
+            if self._peek_album_clean(group_key):
+                return False
+            pending = self._album_pending.setdefault(group_key, [])
+            pending.append(item)
+            has_keyword_source = bool(message.text or message.caption)
+            if has_keyword_source or len(pending) >= TELEGRAM_ALBUM_LIMIT:
+                flush_clean = self._album_pending.pop(group_key)
+                self._remember_album_clean(group_key)
+                self._cancel_album_timer_locked(group_key)
+            else:
+                self._reschedule_album_flush_locked(group_key)
+
+        if flush_clean is not None:
+            flush_clean.sort(key=lambda row: row[0].message_id)
+            self._deliver_album_items(flush_clean)
+            return True
+        return True
+
+    def _spam_alert_text(self, user_id: int, spam_info, *, include_confidence: bool = True) -> str:
+        alert_msg = f"🚫 {_('[Spam Detected]')}\n"
+        alert_msg += f"{_('User ID')}: {user_id}\n"
+        if spam_info:
+            if "detector" in spam_info:
+                alert_msg += f"{_('Detector')}: {spam_info['detector']}\n"
+            if "method" in spam_info:
+                alert_msg += f"{_('Method')}: {spam_info['method']}\n"
+            if "matched" in spam_info:
+                alert_msg += f"{_('Matched')}: {spam_info['matched']}\n"
+            if include_confidence and "confidence" in spam_info:
+                alert_msg += f"{_('Confidence')}: {spam_info['confidence']:.2%}\n"
+        return alert_msg
+
+    def _forward_spam_message(self, message: Message, msg_text: str, msg_caption: str,
+                              spam_info, *, notify: bool = True, start_time: float | None = None):
+        """Forward to the spam topic without creating a user thread."""
+        spam_topic_id = self.cache.get("spam_topic_id")
+        if spam_topic_id is None:
+            logger.warning(_("Spam topic not configured, using main topic"))
+
+        try:
+            fwd_msgs = self._send_message_by_type(message, msg_text, msg_caption,
+                                                  self.group_id, spam_topic_id, None, silent=True)
+            if notify:
+                self.bot.send_message(
+                    self.group_id,
+                    self._spam_alert_text(message.from_user.id, spam_info),
+                    message_thread_id=spam_topic_id,
+                    reply_to_message_id=fwd_msgs[0].message_id,
+                    disable_notification=True
+                )
+        except (PartialSendError, ApiTelegramException) as e:
+            api_error = e.cause if isinstance(e, PartialSendError) else e
+            if self._is_topic_missing_error(api_error):
+                logger.warning(_("Spam topic not found, attempting to recreate..."))
+                if self.bot_instance:
+                    try:
+                        self.bot_instance._create_spam_topic()
+                        spam_topic_id = self.cache.get("spam_topic_id")
+                        logger.info(_("Spam topic recreated, retrying message forward..."))
+
+                        fwd_msgs = self._send_message_by_type(message, msg_text, msg_caption,
+                                                              self.group_id, spam_topic_id, None, silent=True)
+                        if notify:
+                            self.bot.send_message(
+                                self.group_id,
+                                self._spam_alert_text(
+                                    message.from_user.id, spam_info, include_confidence=False),
+                                message_thread_id=spam_topic_id,
+                                reply_to_message_id=fwd_msgs[0].message_id,
+                                disable_notification=True
+                            )
+                    except Exception as retry_error:
+                        logger.error(
+                            _("Failed to recreate spam topic and forward message: {}").format(str(retry_error)))
+                        self.bot.send_message(
+                            self.group_id,
+                            f"⚠️ {_('[Spam - Topic Error]')}\n{_('User ID')}: {message.from_user.id}",
+                            message_thread_id=None,
+                            disable_notification=True
+                        )
+                else:
+                    logger.error(_("Cannot recreate spam topic: bot instance not available"))
+            else:
+                logger.error(_("Failed to forward spam message: {}").format(str(api_error)))
+
+        if start_time is not None:
+            processing_time = (time.time() - start_time) * 1000
+            logger.info(_("Spam message from user {} processed in {:.2f}ms (matched: {})").format(
+                message.from_user.id, processing_time, (spam_info or {}).get('matched', 'unknown')))
 
     def _get_denied_permissions(self, message: Message) -> list[str]:
         """Return required permission keys denied for this user."""

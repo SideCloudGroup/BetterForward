@@ -133,6 +133,7 @@ Admins can also use `/verify true` in a user topic to verify a user and renew va
 ### Spam Filtering
 
 - Add, view, and remove spam keywords from the admin menu
+- Keywords are checked in message text and media captions, including those on photos, videos, and documents
 - Matched messages go to a dedicated spam topic instead of creating user threads
 
 Menu: **Spam Keywords**

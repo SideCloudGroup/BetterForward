@@ -59,6 +59,7 @@ def make_message(
         caption_entities=caption_entities,
         reply_to_message=reply_to_message,
         quote=quote,
+        media_group_id=extra.get("media_group_id"),
         photo=extra.get("photo"),
         sticker=extra.get("sticker"),
         video=extra.get("video"),
