@@ -83,7 +83,7 @@ class KeywordSpamDetector(SpamDetectorBase):
 
     def detect(self, message: Message) -> Tuple[bool, Optional[dict]]:
         """
-        Check if message contains any spam keyword.
+        Check the message text or media caption for spam keywords.
         
         Args:
             message: Telegram message to check
@@ -93,11 +93,7 @@ class KeywordSpamDetector(SpamDetectorBase):
             - is_spam: True if spam detected
             - info_dict: {"method": "keyword", "matched": "keyword"}
         """
-        # Only check text messages
-        if not message.text:
-            return False, None
-
-        matched_keyword = self._check_message_text(message.text)
+        matched_keyword = self._check_message_text(message.text or message.caption)
 
         if matched_keyword:
             return True, {
@@ -108,7 +104,7 @@ class KeywordSpamDetector(SpamDetectorBase):
 
         return False, None
 
-    def _check_message_text(self, text: str) -> Optional[str]:
+    def _check_message_text(self, text: Optional[str]) -> Optional[str]:
         """
         Check if text contains any spam keyword using optimized regex matching.
         Returns the matched keyword if found, None otherwise.

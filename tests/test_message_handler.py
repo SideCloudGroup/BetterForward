@@ -9,6 +9,8 @@ from telebot.types import Message
 
 from src.handlers.message_handler import MessageHandler
 from src.utils.permissions import PermissionManager
+from src.utils.spam_detector_manager import SpamDetectorManager
+from src.utils.spam_detectors import KeywordSpamDetector
 from tests.helpers import (
     init_core_db,
     make_api_error,
@@ -66,6 +68,27 @@ def test_is_topic_missing_error_detects_known_markers():
     assert MessageHandler._is_topic_missing_error(make_api_error("TOPIC_DELETED"))
     assert MessageHandler._is_topic_missing_error(make_api_error("Bad Request: topic not found"))
     assert not MessageHandler._is_topic_missing_error(make_api_error("Forbidden: bot was blocked"))
+
+
+def test_photo_with_spam_caption_goes_to_spam_topic(handler_env, tmp_path):
+    handler, bot, cache, _ = handler_env
+    cache.set("spam_topic_id", 777)
+    detector = KeywordSpamDetector(str(tmp_path / "keywords.json"))
+    detector.add_keyword("promo")
+    handler.spam_detector_manager = SpamDetectorManager()
+    handler.spam_detector_manager.register_detector(detector)
+    message = make_message(
+        content_type="photo", text=None, caption="New PROMO today",
+        photo=[SimpleNamespace(file_id="photo-id")],
+    )
+
+    with patch.object(handler, "_get_or_create_thread", return_value=None) as user_thread:
+        handler.handle_message(message)
+
+    user_thread.assert_not_called()
+    bot.send_photo.assert_called_once()
+    assert bot.send_photo.call_args.kwargs["message_thread_id"] == 777
+    assert bot.send_photo.call_args.kwargs["disable_notification"] is True
 
 
 def test_forward_user_message_to_existing_topic(handler_env):
