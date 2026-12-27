@@ -237,32 +237,33 @@ class MessageHandler:
             self._on_album_settle(group_key)
 
     def _deliver_album_items(self, items: list):
-        """Deliver buffered items, removing each from ``items`` once it is handled.
+        """Deliver buffered album items with per-item rate-limit retries.
 
         The message queue can no longer retry these items, so rate limits and
         failures are handled here; otherwise one error drops the rest of the album.
         """
-        while items:
+        for message, msg_text, msg_caption, start_time in items:
             try:
-                antiflood(self._deliver_remaining_album_items, items)
+                if not antiflood(
+                    self._deliver_album_item,
+                    message, msg_text, msg_caption, start_time,
+                ):
+                    return
             except Exception:
-                message = items.pop(0)[0]
                 logger.exception("Failed to deliver album message %s", message.message_id)
 
-    def _deliver_remaining_album_items(self, items: list):
-        user_id = items[0][0].from_user.id
+    def _deliver_album_item(self, message: Message, msg_text: str, msg_caption: str,
+                            start_time: float) -> bool:
+        user_id = message.from_user.id
         with self.captcha_manager.user_lock(user_id):
             with get_db_connection(self.db_path) as db:
                 cursor = db.cursor()
                 # The user may have been banned while the album was waiting.
                 if is_user_blocked(cursor, user_id):
-                    items.clear()
-                    return
-                while items:
-                    message, msg_text, msg_caption, start_time = items[0]
-                    self._deliver_verified_user_message(
-                        message, msg_text, msg_caption, cursor, db, start_time)
-                    items.pop(0)
+                    return False
+                self._deliver_verified_user_message(
+                    message, msg_text, msg_caption, cursor, db, start_time)
+                return True
 
     def _handle_spam_and_album(self, message: Message, msg_text: str, msg_caption: str,
                                start_time: float) -> bool:
@@ -585,6 +586,11 @@ class MessageHandler:
                 logger.error(_("Unsupported message type") + auto_response["type"])
 
     @staticmethod
+    def _is_rate_limit_error(exc: Exception) -> bool:
+        """Return True when Telegram responds with HTTP 429 Too Many Requests."""
+        return isinstance(exc, ApiTelegramException) and exc.error_code == 429
+
+    @staticmethod
     def _is_topic_missing_error(exc: Exception) -> bool:
         """Return True when Telegram reports a deleted/missing forum topic."""
         description = getattr(exc, "description", "") or ""
@@ -620,6 +626,8 @@ class MessageHandler:
                                                name=f"{message.from_user.first_name} | {userid}",
                                                token=self.bot.token)
                 except Exception as e:
+                    if self._is_rate_limit_error(e):
+                        raise
                     logger.error(e)
                     return None
                 cursor.execute("INSERT INTO topics (user_id, thread_id) VALUES (?, ?)",
@@ -690,6 +698,8 @@ class MessageHandler:
             sent: list[Message], remaining_chunks: list[str],
             needs_full_retry: bool) -> tuple[Message | None, int]:
         """Recreate a deleted topic and resume or fully retry the forward."""
+        if self._is_rate_limit_error(error):
+            raise error
         if not self._is_topic_missing_error(error):
             self._fallback_forward_to_general(message, error)
             return None, thread_id
@@ -723,9 +733,13 @@ class MessageHandler:
             self._store_forward_mappings(cursor, message.message_id, fwd_msgs, new_thread_id, False)
             return fwd_msgs[0], new_thread_id
         except PartialSendError as retry_error:
+            if self._is_rate_limit_error(retry_error.cause):
+                raise retry_error.cause
             self._fallback_forward_to_general(message, retry_error.cause)
             return None, new_thread_id
         except ApiTelegramException as retry_error:
+            if self._is_rate_limit_error(retry_error):
+                raise retry_error
             self._fallback_forward_to_general(message, retry_error)
             return None, new_thread_id
 
