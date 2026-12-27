@@ -240,6 +240,198 @@ def test_album_without_captions_goes_to_user_topic_after_flush(handler_env, tmp_
         assert call.kwargs["message_thread_id"] == thread_id
 
 
+def _rate_limit_error(retry_after: int = 7):
+    error = make_api_error(f"Too Many Requests: retry after {retry_after}", error_code=429)
+    error.result_json["parameters"] = {"retry_after": retry_after}
+    return error
+
+
+@pytest.mark.parametrize("last_caption", [None, "weekend photos"])
+def test_album_survives_rate_limit(handler_env, tmp_path, last_caption):
+    handler, bot, cache, db_path = handler_env
+    _enable_keyword_spam(handler, tmp_path)
+    handler._album_settle_seconds = None
+    _seed_topic(db_path, 101, 555)
+    delivered = []
+    limited = []
+
+    def send_photo(**kwargs):
+        if len(delivered) == 1 and not limited:
+            limited.append(kwargs["photo"])
+        if limited and not sleep.called:
+            raise _rate_limit_error()
+        delivered.append(kwargs["photo"])
+        return SimpleNamespace(message_id=9000 + len(delivered))
+
+    bot.send_photo.side_effect = send_photo
+
+    messages = [_album_photo(51), _album_photo(52), _album_photo(53, caption=last_caption)]
+    with patch("time.sleep") as sleep:
+        for message in messages:
+            handler.handle_message(message)
+        handler._flush_album_group(handler._album_group_key(messages[0]))
+
+    assert limited == ["photo-52"]
+    sleep.assert_called_once_with(7)
+    assert delivered == ["photo-51", "photo-52", "photo-53"]
+    bot.send_message.assert_not_called()
+    bot.forward_message.assert_not_called()
+
+
+def test_album_verification_replay_survives_rate_limit(handler_env, tmp_path):
+    handler, bot, cache, db_path = handler_env
+    _enable_keyword_spam(handler, tmp_path)
+    handler._album_settle_seconds = None
+    _seed_topic(db_path, 101, 555)
+    copied = []
+    rate_limited_once = False
+
+    def copy_message(**kwargs):
+        nonlocal rate_limited_once
+        if kwargs["message_id"] == 52 and not rate_limited_once:
+            rate_limited_once = True
+            raise _rate_limit_error(retry_after=5)
+        copied.append(kwargs["message_id"])
+        return SimpleNamespace(message_id=9100 + len(copied))
+
+    bot.copy_message.side_effect = copy_message
+
+    messages = [_album_photo(51), _album_photo(52), _album_photo(53, caption="verified")]
+    for message in messages:
+        message._verification_replay = True
+
+    with patch("time.sleep") as sleep:
+        for message in messages:
+            handler.handle_message(message)
+
+    sleep.assert_called_once_with(5)
+    assert copied == [51, 52, 53]
+    bot.send_message.assert_not_called()
+    bot.forward_message.assert_not_called()
+
+
+def test_album_new_user_topic_creation_survives_rate_limit(handler_env, tmp_path):
+    handler, bot, cache, db_path = handler_env
+    _enable_keyword_spam(handler, tmp_path)
+    handler._album_settle_seconds = None
+    _stub_send_photo(bot)
+    bot.send_message.return_value = SimpleNamespace(message_id=8001)
+
+    messages = [_album_photo(81), _album_photo(82), _album_photo(83)]
+    with patch(
+        "src.handlers.message_handler.create_forum_topic",
+        side_effect=[_rate_limit_error(retry_after=4), {"message_thread_id": 888}],
+    ) as create_topic, patch("time.sleep") as sleep:
+        for message in messages:
+            handler.handle_message(message)
+        handler._flush_album_group(handler._album_group_key(messages[0]))
+
+    assert create_topic.call_count == 2
+    sleep.assert_called_once_with(4)
+    assert [call.kwargs["photo"] for call in bot.send_photo.call_args_list] == [
+        "photo-81", "photo-82", "photo-83",
+    ]
+    for call in bot.send_photo.call_args_list:
+        assert call.kwargs["message_thread_id"] == 888
+
+
+def test_album_per_item_rate_limit_retry_budget(handler_env, tmp_path):
+    handler, bot, cache, db_path = handler_env
+    _enable_keyword_spam(handler, tmp_path)
+    handler._album_settle_seconds = None
+    _seed_topic(db_path, 101, 555)
+    failed_once = set()
+    delivered = []
+
+    def send_photo(**kwargs):
+        photo = kwargs["photo"]
+        if photo not in failed_once:
+            failed_once.add(photo)
+            raise _rate_limit_error(retry_after=2)
+        delivered.append(photo)
+        return SimpleNamespace(message_id=9200 + len(delivered))
+
+    bot.send_photo.side_effect = send_photo
+
+    # 6 items each hitting 429 once exceeds a single shared antiflood budget (5 attempts / 4 sleeps).
+    messages = [_album_photo(100 + i) for i in range(6)]
+    with patch("time.sleep") as sleep:
+        for message in messages:
+            handler.handle_message(message)
+        handler._flush_album_group(handler._album_group_key(messages[0]))
+
+    assert sleep.call_count == 6
+    assert delivered == [f"photo-{100 + i}" for i in range(6)]
+    bot.send_message.assert_not_called()
+    bot.forward_message.assert_not_called()
+
+
+def test_album_stops_when_user_is_banned_during_rate_limit_sleep(handler_env, tmp_path):
+    handler, bot, cache, db_path = handler_env
+    _enable_keyword_spam(handler, tmp_path)
+    handler._album_settle_seconds = None
+    _seed_topic(db_path, 101, 555)
+    delivered = []
+
+    def send_photo(**kwargs):
+        if kwargs["photo"] == "photo-92":
+            raise _rate_limit_error(retry_after=3)
+        delivered.append(kwargs["photo"])
+        return SimpleNamespace(message_id=9300 + len(delivered))
+
+    def ban_during_sleep(_seconds):
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("INSERT INTO blocked_users (user_id) VALUES (101)")
+            conn.commit()
+
+    bot.send_photo.side_effect = send_photo
+
+    messages = [_album_photo(91), _album_photo(92), _album_photo(93)]
+    with patch("time.sleep", side_effect=ban_during_sleep) as sleep:
+        for message in messages:
+            handler.handle_message(message)
+        handler._flush_album_group(handler._album_group_key(messages[0]))
+
+    sleep.assert_called_once_with(3)
+    assert delivered == ["photo-91"]
+    assert [call.kwargs["photo"] for call in bot.send_photo.call_args_list] == [
+        "photo-91", "photo-92",
+    ]
+
+
+def test_album_continues_after_one_item_fails(handler_env, tmp_path):
+    handler, bot, cache, db_path = handler_env
+    _enable_keyword_spam(handler, tmp_path)
+    handler._album_settle_seconds = None
+    _seed_topic(db_path, 101, 555)
+    bot.send_photo.side_effect = [
+        SimpleNamespace(message_id=9001), ConnectionError("reset"), SimpleNamespace(message_id=9003)]
+
+    messages = [_album_photo(message_id) for message_id in (61, 62, 63)]
+    for message in messages:
+        handler.handle_message(message)
+    handler._flush_album_group(handler._album_group_key(messages[0]))
+
+    assert [call.kwargs["photo"] for call in bot.send_photo.call_args_list] == [
+        "photo-61", "photo-62", "photo-63"]
+
+
+def test_album_stops_when_user_is_banned_while_waiting(handler_env, tmp_path):
+    handler, bot, cache, db_path = handler_env
+    _enable_keyword_spam(handler, tmp_path)
+    handler._album_settle_seconds = None
+    _seed_topic(db_path, 101, 555)
+    _stub_send_photo(bot)
+
+    message = _album_photo(71)
+    handler.handle_message(message)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("INSERT INTO blocked_users (user_id) VALUES (101)")
+    handler._flush_album_group(handler._album_group_key(message))
+
+    bot.send_photo.assert_not_called()
+
+
 def test_forward_user_message_to_existing_topic(handler_env):
     handler, bot, cache, db_path = handler_env
     user_id = 101
