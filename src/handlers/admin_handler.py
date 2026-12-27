@@ -492,12 +492,12 @@ class AdminHandler:
 
     def process_add_auto_reply(self, message: Message):
         """Process and save the auto reply."""
-        key = self.cache.pop("auto_response_key")
-        value = self.cache.pop("auto_response_value")
-        is_regex = self.cache.pop("auto_response_regex")
-        response_type = self.cache.pop("auto_response_type")
-        start_time = self.cache.pop("auto_response_start_time")
-        end_time = self.cache.pop("auto_response_end_time")
+        key = self.cache.pop("auto_response_key", None)
+        value = self.cache.pop("auto_response_value", None)
+        is_regex = self.cache.pop("auto_response_regex", None)
+        response_type = self.cache.pop("auto_response_type", None)
+        start_time = self.cache.pop("auto_response_start_time", None)
+        end_time = self.cache.pop("auto_response_end_time", None)
 
         if start_time is not None and end_time is not None:
             start_time = start_time.strftime("%H:%M")

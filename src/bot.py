@@ -309,6 +309,5 @@ class TGBot:
         logger.info(_("Stopping bot..."))
         self.message_queue_manager.stop()
         self.bot.stop_bot()
-        self.message_handler.stop()
         self.cache.stop_sweeper()
         logger.info(_("Bot stopped"))

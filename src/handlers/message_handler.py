@@ -4,12 +4,11 @@ import threading
 import time
 
 import pytz
-from cachebox import VTTLCache
 from telebot.apihelper import ApiTelegramException, create_forum_topic
 from telebot.types import Message, ReplyParameters
 from telebot.util import antiflood
 
-from src.config import CACHE_SWEEP_INTERVAL, logger, _
+from src.config import logger, _
 from src.utils.captcha import captcha_serialized, parse_captcha_config, pick_captcha_type
 from src.utils.db_helper import get_db_connection
 from src.utils.helpers import (
@@ -59,14 +58,8 @@ class MessageHandler:
         self.captcha_manager.on_verified = self._replay_verified_messages
         self._album_lock = threading.Lock()
         self._album_pending = {}
-        self._album_spam = VTTLCache(maxsize=0, sweep_interval=CACHE_SWEEP_INTERVAL)
-        self._album_clean = VTTLCache(maxsize=0, sweep_interval=CACHE_SWEEP_INTERVAL)
         self._album_timers = {}
         self._album_settle_seconds = ALBUM_SETTLE_SECONDS
-
-    def stop(self):
-        self._album_spam.stop_sweeper()
-        self._album_clean.stop_sweeper()
 
     def _replay_verified_messages(self, user_id):
         for message in self.captcha_manager.take_messages(user_id):
@@ -182,17 +175,17 @@ class MessageHandler:
         return f"{chat_id}:{user_id}:{group_id}"
 
     def _peek_album_spam(self, group_key: str):
-        return self._album_spam.get(group_key)
+        return self.cache.get(f"album_spam:{group_key}")
 
     def _peek_album_clean(self, group_key: str) -> bool:
-        return self._album_clean.contains(group_key)
+        return self.cache.get(f"album_clean:{group_key}") is not None
 
     def _remember_album_spam(self, group_key: str, spam_info):
-        self._album_spam.insert(group_key, spam_info or {}, ttl=ALBUM_DECISION_TTL)
-        self._album_clean.pop(group_key, None)
+        self.cache.insert(f"album_spam:{group_key}", spam_info or {}, ttl=ALBUM_DECISION_TTL)
+        self.cache.pop(f"album_clean:{group_key}", None)
 
     def _remember_album_clean(self, group_key: str):
-        self._album_clean.insert(group_key, True, ttl=ALBUM_DECISION_TTL)
+        self.cache.insert(f"album_clean:{group_key}", True, ttl=ALBUM_DECISION_TTL)
 
     def _cancel_album_timer_locked(self, group_key: str):
         timer = self._album_timers.pop(group_key, None)
