@@ -6,6 +6,7 @@ import time
 import pytz
 from telebot.apihelper import ApiTelegramException, create_forum_topic
 from telebot.types import Message, ReplyParameters
+from telebot.util import antiflood
 
 from src.config import logger, _
 from src.utils.captcha import captcha_serialized, parse_captcha_config, pick_captcha_type
@@ -236,15 +237,32 @@ class MessageHandler:
             self._on_album_settle(group_key)
 
     def _deliver_album_items(self, items: list):
-        if not items:
-            return
+        """Deliver buffered items, removing each from ``items`` once it is handled.
+
+        The message queue can no longer retry these items, so rate limits and
+        failures are handled here; otherwise one error drops the rest of the album.
+        """
+        while items:
+            try:
+                antiflood(self._deliver_remaining_album_items, items)
+            except Exception:
+                message = items.pop(0)[0]
+                logger.exception("Failed to deliver album message %s", message.message_id)
+
+    def _deliver_remaining_album_items(self, items: list):
         user_id = items[0][0].from_user.id
         with self.captcha_manager.user_lock(user_id):
             with get_db_connection(self.db_path) as db:
                 cursor = db.cursor()
-                for message, msg_text, msg_caption, start_time in items:
+                # The user may have been banned while the album was waiting.
+                if is_user_blocked(cursor, user_id):
+                    items.clear()
+                    return
+                while items:
+                    message, msg_text, msg_caption, start_time = items[0]
                     self._deliver_verified_user_message(
                         message, msg_text, msg_caption, cursor, db, start_time)
+                    items.pop(0)
 
     def _handle_spam_and_album(self, message: Message, msg_text: str, msg_caption: str,
                                start_time: float) -> bool:
