@@ -46,6 +46,9 @@ except FileNotFoundError:
 # Global stop flag
 stop = False
 
+# VTTLCache background sweep interval in seconds (library minimum is 1).
+CACHE_SWEEP_INTERVAL = 30
+
 # Setup custom Telegram API URL if provided
 if args.tg_api != "":
     telebot.apihelper.API_URL = f"{args.tg_api}/bot{{0}}/{{1}}"

@@ -18,13 +18,13 @@ def flow(env, monkeypatch):
     env.handler.auto_response_manager.match_auto_response.return_value = None
     env.db.execute("INSERT INTO topics (user_id, thread_id) VALUES (?, 555)", (USER_ID,))
     env.db.commit()
-    env.cache.set(f"chat_{USER_ID}_threadid", 555)
+    env.cache.insert(f"chat_{USER_ID}_threadid", 555)
     env.bot.copy_message.return_value = SimpleNamespace(message_id=900)
     env.command = CommandHandler(env.bot, GROUP_ID, env.db_path, env.cache, None,
                                  env.captcha, message_handler=env.handler)
     env.callback.command_handler = env.command
-    env.cache.set("setting_tguard_api_url", "https://example.com")
-    env.cache.set("setting_tguard_api_key", "key")
+    env.cache.insert("setting_tguard_api_url", "https://example.com")
+    env.cache.insert("setting_tguard_api_key", "key")
     env.bot.get_me.return_value.username = "example_bot"
     client = MagicMock()
     client.post.return_value.json.return_value = {
@@ -39,7 +39,7 @@ def flow(env, monkeypatch):
 
 
 def start_tguard(flow):
-    flow.cache.set("setting_captcha", "tguard")
+    flow.cache.insert("setting_captcha", "tguard")
     flow.handler.handle_message(make_message(message_id=1, text="original request"))
 
 
@@ -68,7 +68,7 @@ def test_tg_prefixed_source_tag_works_during_pending_verification(flow, tag):
 
 @pytest.mark.parametrize("method", ["button", "emoji"])
 def test_keyboard_delivery_can_retry_after_telegram_failure_or_legacy_pending(flow, method):
-    flow.cache.set("setting_captcha", json.dumps({"methods": [method]}))
+    flow.cache.insert("setting_captcha", json.dumps({"methods": [method]}))
     flow.captcha.set_pending(USER_ID, method)  # An old failed send left no keyboard ID.
     prompt = make_message(message_id=10)
     flow.bot.send_message.side_effect = [prompt, make_api_error("Service Unavailable", 503), prompt]
@@ -82,7 +82,7 @@ def test_keyboard_delivery_can_retry_after_telegram_failure_or_legacy_pending(fl
 
 @pytest.mark.parametrize("method", ["button", "emoji", "tguard"])
 def test_callback_ack_failure_still_verifies_and_delivers(flow, method):
-    flow.cache.set("setting_captcha", json.dumps({"methods": [method]}))
+    flow.cache.insert("setting_captcha", json.dumps({"methods": [method]}))
     flow.handler.handle_message(make_message(message_id=1))
     flow.bot.answer_callback_query.side_effect = make_api_error("Query is too old")
     action = "check_tguard" if method == "tguard" else "verify_" + method
@@ -181,7 +181,7 @@ def test_invalidated_server_challenge_cannot_replay_in_a_later_challenge(flow, s
     flow.command.confirm_tguard(USER_ID, "owned-token")
     assert not flow.captcha.is_user_verified(USER_ID, flow.db)
     flow.bot.copy_message.assert_not_called()
-    flow.cache.set("setting_captcha", "math")
+    flow.cache.insert("setting_captcha", "math")
     flow.handler.handle_message(make_message(message_id=2, text="new request"))
     answer = flow.captcha.get_pending(USER_ID)["answer"]
     flow.handler.handle_message(make_message(message_id=3, text=str(answer)))
@@ -245,7 +245,7 @@ def test_replay_attempts_native_quote_before_copying_without_it(flow, errors):
 
 
 def test_button_chatter_keeps_challenge_and_edit_updates_snapshot(flow):
-    flow.cache.set("setting_captcha", "button")
+    flow.cache.insert("setting_captcha", "button")
     flow.handler.handle_message(make_message(message_id=1))
     pending = flow.captcha.get_pending(USER_ID).copy()
     flow.handler.handle_message(make_message(message_id=2))
@@ -267,7 +267,7 @@ def test_buffer_deadline_commands_switch_and_album_cap(flow):
     flow.now[0] += 11
     assert not flow.captcha.take_messages(USER_ID)
     flow.captcha.set_pending(USER_ID, "button", message_id=10)
-    flow.cache.set("setting_captcha_replay", "disable")
+    flow.cache.insert("setting_captcha_replay", "disable")
     flow.captcha.remember_message(make_message())
     assert not flow.captcha.take_messages(USER_ID)
 
@@ -293,7 +293,7 @@ def test_failed_create_is_throttled_and_failed_button_does_not_leave_pending(flo
 
 def test_replay_uses_spam_topic_when_detector_rejects(flow):
     start_tguard(flow)
-    flow.cache.set("spam_topic_id", 777)
+    flow.cache.insert("spam_topic_id", 777)
     flow.handler.spam_detector_manager = MagicMock()
     flow.handler.spam_detector_manager.detect_spam.return_value = (True, {})
     flow.command.confirm_tguard(USER_ID, "owned-token")

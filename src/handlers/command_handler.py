@@ -314,8 +314,8 @@ class CommandHandler:
                     db.commit()
 
             if db_user_id and db_thread_id:
-                self.cache.delete(f"chat_{db_user_id}_threadid")
-                self.cache.delete(f"threadid_{db_thread_id}_userid")
+                self.cache.pop(f"chat_{db_user_id}_threadid", None)
+                self.cache.pop(f"threadid_{db_thread_id}_userid", None)
                 db_cursor.execute("DELETE FROM messages WHERE topic_id = ?", (db_thread_id,))
                 db.commit()
 

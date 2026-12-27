@@ -419,7 +419,7 @@ class PermissionManager:
 
     def _cache_set(self, setting_key: str, value: str):
         if self.cache is not None:
-            self.cache.set(f"setting_{setting_key}", value)
+            self.cache.insert(f"setting_{setting_key}", value)
 
     def _get_setting(self, setting_key: str, default=None):
         cached_value = self._cache_get(setting_key)

@@ -2,8 +2,8 @@
 
 import sqlite3
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
+from cachebox import VTTLCache
 from telebot.apihelper import ApiTelegramException
 
 
@@ -73,13 +73,9 @@ def make_message(
 
 
 def make_cache(initial=None):
-    store = dict(initial or {})
-
-    cache = MagicMock()
-    cache.get.side_effect = lambda key, default=None: store.get(key, default)
-    cache.set.side_effect = lambda key, value, *args, **kwargs: store.__setitem__(key, value)
-    cache.delete.side_effect = lambda key: store.pop(key, None)
-    cache._store = store
+    cache = VTTLCache(maxsize=0)
+    if initial:
+        cache.update(initial)
     return cache
 
 

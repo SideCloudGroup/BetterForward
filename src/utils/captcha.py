@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 from functools import wraps
 
 import httpx
-from diskcache import Cache
 from telebot import types
 
 from src.config import _, logger
@@ -144,7 +143,7 @@ def dump_captcha_config(config):
 def save_captcha_config(database, cache, config):
     raw = dump_captcha_config(config)
     database.set_setting("captcha", raw)
-    cache.set("setting_captcha", raw)
+    cache.insert("setting_captcha", raw)
     return parse_captcha_config(raw)
 
 
@@ -245,7 +244,7 @@ def user_serialized(method):
 class CaptchaManager:
     """Manages captcha generation and verification."""
 
-    def __init__(self, bot, cache: Cache, group_id: int = None, db_path: str = "./data/storage.db"):
+    def __init__(self, bot, cache, group_id: int = None, db_path: str = "./data/storage.db"):
         self.bot = bot
         self.cache = cache
         self.group_id = group_id
@@ -312,7 +311,7 @@ class CaptchaManager:
         now = time.time()
         if self.cache.get(key, 0) > now:
             return False
-        self.cache.set(key, now + seconds, seconds)
+        self.cache.insert(key, now + seconds, ttl=seconds)
         return True
 
     def get_config(self):
@@ -334,10 +333,10 @@ class CaptchaManager:
 
     def set_pending(self, user_id: int, captcha_type: str, answer=None, ttl: int = PENDING_TTL,
                     message_id=None):
-        self.cache.set(self.pending_key(user_id), {
+        self.cache.insert(self.pending_key(user_id), {
             "type": captcha_type, "answer": answer, "message_id": message_id,
             "expires_at": time.time() + ttl,
-        }, ttl)
+        }, ttl=ttl)
 
     def is_current_callback(self, user_id: int, captcha_type: str, message_id: int) -> bool:
         """Only accept callbacks from the message for the active challenge."""
@@ -346,8 +345,8 @@ class CaptchaManager:
                     and message_id is not None and pending.get("message_id") == message_id)
 
     def clear_pending(self, user_id: int, *, keep_messages=False):
-        self.cache.delete(self.pending_key(user_id))
-        self.cache.delete(f"tguard_token_{user_id}")
+        self.cache.pop(self.pending_key(user_id), None)
+        self.cache.pop(f"tguard_token_{user_id}", None)
         if not keep_messages:
             with self._buffer_lock:
                 self._buffer.pop(user_id, None)
@@ -515,7 +514,7 @@ class CaptchaManager:
                     if ttl <= 0:
                         raise ValueError("Expired TGuard verification")
                 self.set_pending(user_id, "tguard", None, ttl=ttl)
-                self.cache.set(f"tguard_token_{user_id}", token, ttl)
+                self.cache.insert(f"tguard_token_{user_id}", token, ttl=ttl)
 
                 markup = types.InlineKeyboardMarkup()
                 markup.add(types.InlineKeyboardButton(
@@ -532,7 +531,7 @@ class CaptchaManager:
                 )
                 self.set_pending(user_id, "tguard", ttl=ttl, message_id=sent.message_id)
                 # Recognize recently expired or already consumed return links without retaining their tokens.
-                self.cache.set(self._tguard_return_key(user_id, token), True, 86400)
+                self.cache.insert(self._tguard_return_key(user_id, token), True, ttl=86400)
                 return None
         except httpx.HTTPStatusError as e:
             error_msg = _("TGuard API error: {}").format(e)
@@ -657,7 +656,7 @@ class CaptchaManager:
             row = db.execute("SELECT verified_at FROM verified_users WHERE user_id = ? LIMIT 1",
                              (user_id,)).fetchone()
             verified = {"verified_at": row[0]} if row else {}
-            self.cache.set(f"verified_{user_id}", verified, 1800)
+            self.cache.insert(f"verified_{user_id}", verified, ttl=1800)
         if "verified_at" not in verified:
             return False
         days = verification_days(self.cache.get(f"setting_{VERIFICATION_DAYS_SETTING}"))
@@ -674,7 +673,7 @@ class CaptchaManager:
             (user_id, verified_at),
         )
         db.commit()
-        self.cache.set(f"verified_{user_id}", {"verified_at": verified_at}, 1800)
+        self.cache.insert(f"verified_{user_id}", {"verified_at": verified_at}, ttl=1800)
         pending = self.get_pending(user_id)
         self.clear_pending(user_id, keep_messages=bool(pending and self.on_verified))
         if pending and pending.get("message_id"):
@@ -696,5 +695,5 @@ class CaptchaManager:
         cursor = db.cursor()
         cursor.execute("DELETE FROM verified_users WHERE user_id = ?", (user_id,))
         db.commit()
-        self.cache.delete(f"verified_{user_id}")
+        self.cache.pop(f"verified_{user_id}", None)
         self.clear_pending(user_id)

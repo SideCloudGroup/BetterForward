@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from diskcache import Cache
+from cachebox import VTTLCache
 
 from src.database import Database
 from src.handlers.admin_handler import AdminHandler
@@ -54,36 +54,36 @@ def click(env, action, message_id=10, **data):
 
 @pytest.mark.parametrize("days", [None, "0", ""])
 def test_default_verification_is_permanent(env, days):
-    env.cache.set("setting_captcha_verification_days", days)
+    env.cache.insert("setting_captcha_verification_days", days)
     env.captcha.set_user_verified(USER_ID, env.db)
     env.now[0] += 3650 * DAY
     assert check_message(env)
-    env.cache.delete(f"verified_{USER_ID}")
+    env.cache.pop(f"verified_{USER_ID}", None)
     assert env.captcha.is_user_verified(USER_ID, env.db)
 
 
 def test_expiry_boundary_and_setting_changes_apply_to_cached_users(env):
     env.captcha.set_user_verified(USER_ID, env.db)
-    env.cache.set("setting_captcha_verification_days", "7")
+    env.cache.insert("setting_captcha_verification_days", "7")
     env.now[0] += 7 * DAY - 1
     assert env.captcha.is_user_verified(USER_ID, env.db)
     env.now[0] += 1
     assert not env.captcha.is_user_verified(USER_ID, env.db)
-    env.cache.set("setting_captcha_verification_days", "30")
+    env.cache.insert("setting_captcha_verification_days", "30")
     assert env.captcha.is_user_verified(USER_ID, env.db)
-    env.cache.set("setting_captcha_verification_days", "1")
+    env.cache.insert("setting_captcha_verification_days", "1")
     assert not env.captcha.is_user_verified(USER_ID, env.db)
-    env.cache.set("setting_captcha_verification_days", "0")
+    env.cache.insert("setting_captcha_verification_days", "0")
     assert env.captcha.is_user_verified(USER_ID, env.db)
 
 
 def test_legacy_boolean_cache_cannot_bypass_expiry(env):
     env.captcha.set_user_verified(USER_ID, env.db)
-    env.cache.set(f"verified_{USER_ID}", True)
-    env.cache.set("setting_captcha_verification_days", "1")
+    env.cache.insert(f"verified_{USER_ID}", True)
+    env.cache.insert("setting_captcha_verification_days", "1")
     env.now[0] += DAY
     assert not env.captcha.is_user_verified(USER_ID, env.db)
-    env.cache.set("verified_999", True)
+    env.cache.insert("verified_999", True)
     assert not env.captcha.is_user_verified(999, env.db)
 
 
@@ -91,10 +91,10 @@ def test_legacy_boolean_cache_cannot_bypass_expiry(env):
 def test_expired_user_reverifies_with_each_method(env, method, monkeypatch):
     config = {"methods": [method], "qa": [{"question": "Colour?", "answers": ["Blue"]}],
               "sticker": {"mode": "match", "file_id": "file", "file_unique_id": "unique"}}
-    env.cache.set("setting_captcha", json.dumps(config))
-    env.cache.set("setting_captcha_verification_days", "1")
-    env.cache.set("setting_tguard_api_url", "https://example.com")
-    env.cache.set("setting_tguard_api_key", "test")
+    env.cache.insert("setting_captcha", json.dumps(config))
+    env.cache.insert("setting_captcha_verification_days", "1")
+    env.cache.insert("setting_tguard_api_url", "https://example.com")
+    env.cache.insert("setting_tguard_api_key", "test")
     client = MagicMock()
     client.post.return_value.json.return_value = {"token": "token", "verification_url": "https://example.com/v"}
     client.get.return_value.status_code = 200
@@ -137,7 +137,7 @@ def test_manual_verify_renews_and_revocation_clears_status(env):
     env.now[0] += 30 * DAY
     handler.handle_verify(make_message(chat_id=GROUP_ID, chat_type="supergroup", user_id=1,
                                        message_thread_id=555, text="/verify true"))
-    env.cache.set("setting_captcha_verification_days", "7")
+    env.cache.insert("setting_captcha_verification_days", "7")
     assert env.captcha.is_user_verified(USER_ID, env.db)
     assert env.db.execute("SELECT verified_at FROM verified_users").fetchone()[0] == env.now[0]
     handler.handle_verify(make_message(chat_id=GROUP_ID, chat_type="supergroup", user_id=1,
@@ -175,11 +175,11 @@ def test_old_message_and_replayed_callback_rejected(env, method):
     assert env.db.execute("SELECT verified_at FROM verified_users").fetchone()[0] == verified_at
 
 
-def test_expired_button_challenge_rejected_with_real_cache(tmp_path):
-    with Cache(str(tmp_path / "cache")) as cache:
-        captcha = CaptchaManager(MagicMock(), cache)
-        captcha.set_pending(USER_ID, "button", ttl=-1, message_id=10)
-        assert not captcha.is_current_callback(USER_ID, "button", 10)
+def test_expired_button_challenge_rejected_with_real_cache():
+    cache = VTTLCache(maxsize=0)
+    captcha = CaptchaManager(MagicMock(), cache)
+    captcha.set_pending(USER_ID, "button", ttl=-1, message_id=10)
+    assert not captcha.is_current_callback(USER_ID, "button", 10)
 
 
 def test_migration_preserves_legacy_users_and_is_repeatable(tmp_path, monkeypatch):
@@ -268,9 +268,9 @@ def _sent_texts(bot):
 def test_banned_user_does_not_start_verification(env, monkeypatch):
     env.db.execute("INSERT INTO blocked_users (user_id) VALUES (?)", (USER_ID,))
     env.db.commit()
-    env.cache.set("setting_captcha", json.dumps({"methods": ["tguard"]}))
-    env.cache.set("setting_tguard_api_url", "https://example.com")
-    env.cache.set("setting_tguard_api_key", "test")
+    env.cache.insert("setting_captcha", json.dumps({"methods": ["tguard"]}))
+    env.cache.insert("setting_tguard_api_url", "https://example.com")
+    env.cache.insert("setting_tguard_api_key", "test")
     client = MagicMock()
     factory = MagicMock()
     factory.return_value.__enter__.return_value = client
@@ -291,9 +291,9 @@ def test_banned_user_does_not_start_verification(env, monkeypatch):
 def test_banned_user_receives_custom_reply_instead_of_captcha(env):
     env.db.execute("INSERT INTO blocked_users (user_id) VALUES (?)", (USER_ID,))
     env.db.commit()
-    env.cache.set("setting_captcha", json.dumps({"methods": ["math"]}))
-    env.cache.set("setting_blocked_user_reply_enabled", "enable")
-    env.cache.set("setting_blocked_user_reply_message", "Stay out")
+    env.cache.insert("setting_captcha", json.dumps({"methods": ["math"]}))
+    env.cache.insert("setting_blocked_user_reply_enabled", "enable")
+    env.cache.insert("setting_blocked_user_reply_message", "Stay out")
 
     env.handler.handle_message(make_message(chat_id=USER_ID, user_id=USER_ID, text="hello"))
 
